@@ -1,0 +1,26 @@
+{
+  "name": "@platform/database",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --pretty",
+    "migrate": "node --env-file=../../.env --import tsx src/cli.ts migrate",
+    "seed": "node --env-file=../../.env --import tsx src/cli.ts seed"
+  },
+  "dependencies": {
+    "@node-rs/argon2": "^2.0.2",
+    "kysely": "^0.28.8",
+    "pg": "^8.16.3"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.6"
+  }
+}
