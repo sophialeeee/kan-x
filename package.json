@@ -20,10 +20,12 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "dev": "docker compose up -d postgres && pnpm db:migrate && pnpm db:seed && concurrently -k -n api,worker,gateway,agent,web \"pnpm dev:api\" \"pnpm dev:worker\" \"pnpm dev:gateway\" \"pnpm dev:agent\" \"pnpm dev:web\""
+    "dev": "docker compose up -d postgres && pnpm db:migrate && pnpm db:seed && concurrently -k -n api,worker,gateway,agent,web \"pnpm dev:api\" \"pnpm dev:worker\" \"pnpm dev:gateway\" \"pnpm dev:agent\" \"pnpm dev:web\"",
+    "test:e2e": "PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers playwright install chromium && PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers playwright test"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
+    "@playwright/test": "^1.65.1",
     "@types/node": "^22.19.1",
     "concurrently": "^9.2.1",
     "eslint": "^9.39.1",

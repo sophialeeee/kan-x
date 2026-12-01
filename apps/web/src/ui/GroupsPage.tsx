@@ -24,6 +24,16 @@ type Message = {
   sentAt: string;
   deliveryStatus: string;
   failCode: string | null;
+  mediaDownloadStatus: string;
+  mediaUrl: string | null;
+};
+type AgentRunSummary = {
+  id: string;
+  status: 'running' | 'finished' | 'failed' | 'blocked' | 'cancelled';
+  finishReason: string | null;
+  summary: string | null;
+  stepCount: number;
+  startedAt: string;
 };
 
 const API_URL = import.meta.env.VITE_API_URL ?? '';
@@ -346,6 +356,18 @@ function GroupConversation({
     },
     refetchInterval: 2_000,
   });
+  const agentRunsQuery = useQuery({
+    queryKey: ['agent-runs', group.id],
+    queryFn: async () => {
+      const response = await apiFetch(`${API_URL}/api/groups/${group.id}/agent-runs?limit=5`, {
+        headers: { authorization: `Bearer ${accessToken}` },
+      });
+      if (!response.ok) throw new Error('Agent 运行记录加载失败');
+      return (await response.json()) as AgentRunSummary[];
+    },
+    refetchInterval: (query) =>
+      query.state.data?.some((run) => run.status === 'running') ? 1_500 : 5_000,
+  });
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -374,6 +396,20 @@ function GroupConversation({
     } finally {
       setSending(false);
     }
+  }
+
+  async function downloadMedia(url: string) {
+    const response = await apiFetch(`${API_URL}${url}`, {
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    if (!response.ok) throw new Error(`媒体下载失败 (${response.status})`);
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = `group-message-media${mediaFileExtension(blob.type)}`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
   }
 
   async function loadEarlierMessages() {
@@ -471,6 +507,28 @@ function GroupConversation({
                   <time>{new Date(message.sentAt).toLocaleTimeString()}</time>
                 </div>
                 <p>{message.text}</p>
+                {message.mediaDownloadStatus !== 'none' && (
+                  <small className="message-status">
+                    {message.mediaUrl ? (
+                      <button
+                        className="table-action"
+                        onClick={() =>
+                          void downloadMedia(message.mediaUrl!).catch((downloadError: unknown) =>
+                            setError(
+                              downloadError instanceof Error
+                                ? downloadError.message
+                                : '媒体下载失败',
+                            ),
+                          )
+                        }
+                      >
+                        下载媒体附件
+                      </button>
+                    ) : (
+                      `媒体${message.mediaDownloadStatus === 'pending' ? '下载中' : '暂不可用'}`
+                    )}
+                  </small>
+                )}
                 {message.isOwn && (
                   <small
                     className={
@@ -488,8 +546,70 @@ function GroupConversation({
           <div className="empty-state">还没有消息，发送第一条消息开始演示。</div>
         )}
       </div>
+      <section className="sequence-card group-agent-runs">
+        <div className="section-heading">
+          <div>
+            <h2>最近 Agent 运行</h2>
+            <p>展示该群最近 5 次运行；受阻运行需要人工处理。</p>
+          </div>
+          <span className="table-count">{agentRunsQuery.data?.length ?? 0} RUNS</span>
+        </div>
+        {agentRunsQuery.isLoading ? (
+          <div className="empty-state">正在加载 Agent 运行…</div>
+        ) : agentRunsQuery.isError ? (
+          <div className="notice-error">{agentRunsQuery.error.message}</div>
+        ) : agentRunsQuery.data?.length ? (
+          <div className="agent-run-items">
+            {agentRunsQuery.data.map((run) => (
+              <article
+                className={`agent-run-item ${run.status === 'blocked' ? 'agent-run-blocked' : ''}`}
+                key={run.id}
+              >
+                <span className={`status-pill status-${run.status}`}>
+                  <i />
+                  {agentRunStatusLabel(run.status)}
+                </span>
+                <strong>
+                  {run.status === 'blocked' ? '需要人工处理 · ' : ''}
+                  {run.summary || run.finishReason || '运行中'}
+                </strong>
+                <small>
+                  {new Date(run.startedAt).toLocaleString()} · {run.stepCount} 步
+                </small>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="empty-state">该群还没有 Agent 运行记录。</div>
+        )}
+      </section>
     </section>
   );
+}
+
+function mediaFileExtension(mimeType: string): string {
+  const extensions: Record<string, string> = {
+    'image/jpeg': '.jpg',
+    'image/png': '.png',
+    'image/gif': '.gif',
+    'image/webp': '.webp',
+    'audio/mpeg': '.mp3',
+    'audio/ogg': '.ogg',
+    'video/mp4': '.mp4',
+    'application/pdf': '.pdf',
+  };
+  return extensions[mimeType] ?? '';
+}
+
+function agentRunStatusLabel(status: AgentRunSummary['status']): string {
+  const labels: Record<AgentRunSummary['status'], string> = {
+    running: '运行中',
+    finished: '已完成',
+    failed: '失败',
+    blocked: '受阻',
+    cancelled: '已取消',
+  };
+  return labels[status];
 }
 
 async function waitForJob(jobId: string, accessToken: string): Promise<void> {

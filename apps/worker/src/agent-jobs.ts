@@ -398,22 +398,37 @@ async function executeTool(
       };
     }
     const limit = Math.min(requestedLimit.data, 50);
-    const messages = await sql<{
-      id: string;
-      gateway_msg_id: string | null;
-      client_msg_id: string | null;
-      sender_platform_user_id: string | null;
-      text: string;
-      sent_at: Date;
-      is_own: boolean;
-    }>`
-      select id, gateway_msg_id, client_msg_id, sender_platform_user_id, text, sent_at, is_own
-      from messages where group_id = ${run.group_id}
-        and delivery_status not in ('failed', 'cancelled')
-      order by sent_at desc, id desc limit ${limit + 1}
-    `.execute(db);
-    const hasMore = messages.rows.length > limit;
-    const selected = messages.rows.slice(0, limit).reverse();
+    const { selected, hasMore } = await db.transaction().execute(async (trx) => {
+      const messages = await sql<{
+        id: string;
+        gateway_msg_id: string | null;
+        client_msg_id: string | null;
+        sender_platform_user_id: string | null;
+        text: string;
+        sent_at: Date;
+        is_own: boolean;
+        local_file_path: string | null;
+      }>`
+        select id, gateway_msg_id, client_msg_id, sender_platform_user_id, text, sent_at, is_own,
+          local_file_path
+        from messages where group_id = ${run.group_id}
+          and delivery_status not in ('failed', 'cancelled')
+        order by sent_at desc, id desc limit ${limit + 1}
+        for update
+      `.execute(trx);
+      const hasMore = messages.rows.length > limit;
+      const selected = messages.rows.slice(0, limit).reverse();
+      const referencedMessages = selected.filter((message) => message.local_file_path !== null);
+      if (referencedMessages.length > 0) {
+        await sql`
+          insert into agent_media_references(agent_run_id, message_id)
+          select ${run.id}::uuid, message_id
+          from unnest(${referencedMessages.map((message) => message.id)}::uuid[]) as message_id
+          on conflict do nothing
+        `.execute(trx);
+      }
+      return { selected, hasMore };
+    });
     let truncated = hasMore;
     return {
       result: {
@@ -425,6 +440,7 @@ async function executeTool(
             isOwn: message.is_own,
             text: message.text.slice(0, 500),
             sentAt: message.sent_at.toISOString(),
+            mediaAvailable: message.local_file_path !== null,
           };
         }),
         truncated,

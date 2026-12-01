@@ -4,7 +4,7 @@ import globals from 'globals';
 import prettier from 'eslint-config-prettier';
 
 export default tseslint.config(
-  { ignores: ['**/dist/**', '**/node_modules/**', 'outputs/**'] },
+  { ignores: ['**/dist/**', '**/node_modules/**', '**/.playwright-browsers/**', 'outputs/**'] },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
   {

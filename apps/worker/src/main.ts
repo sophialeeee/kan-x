@@ -6,6 +6,7 @@ import { consumeGatewayEventsOnce } from './gateway-events.js';
 import { processOneAgentRun } from './agent-jobs.js';
 import { processOneSend } from './send-jobs.js';
 import { processOneSequenceStep, replanExpiredSequenceSteps } from './sequence-jobs.js';
+import { expireOldMedia, processOneMediaCleanup, processOneMediaDownload } from './media-jobs.js';
 
 const workerId = `${process.env.WORKER_ID ?? 'worker'}-${randomUUID()}`;
 const leaseName = 'gateway-sse-consumer';
@@ -18,6 +19,7 @@ let sendInProgress = false;
 let leaseOwned = false;
 let leaseRenewalInProgress = false;
 let sequenceSchedulesRecovered = false;
+let lastMediaSweepAt = 0;
 const shutdownController = new AbortController();
 
 async function acquireOrRenewLease(): Promise<boolean> {
@@ -137,6 +139,12 @@ async function tick(): Promise<void> {
     await sendTick();
     await processOneAgentRun(workerId);
     await processOneSequenceStep();
+    await processOneMediaDownload(workerId);
+    await processOneMediaCleanup();
+    if (Date.now() - lastMediaSweepAt >= 60 * 60 * 1000) {
+      await expireOldMedia();
+      lastMediaSweepAt = Date.now();
+    }
   } catch (error) {
     console.error({ error, workerId }, 'Worker tick failed; durable work will retry');
   } finally {

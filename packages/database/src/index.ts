@@ -117,6 +117,15 @@ export interface MessagesTable {
   is_own: boolean;
   delivery_status: string;
   error_code: string | null;
+  media_url: Generated<string | null>;
+  local_file_path: Generated<string | null>;
+  media_mime_type: Generated<string | null>;
+  media_download_error: Generated<string | null>;
+  media_download_status: Generated<string>;
+  media_download_attempts: Generated<number>;
+  media_download_after: Generated<Date>;
+  media_download_lease_owner: Generated<string | null>;
+  media_download_lease_until: Generated<Date | null>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
@@ -220,6 +229,19 @@ export interface AgentToolExecutionsTable {
   updated_at: Generated<Date>;
 }
 
+export interface AgentMediaReferencesTable {
+  agent_run_id: string;
+  message_id: string;
+  created_at: Generated<Date>;
+}
+
+export interface MediaCleanupJobsTable {
+  local_file_path: string;
+  attempts: Generated<number>;
+  run_after: Generated<Date>;
+  created_at: Generated<Date>;
+}
+
 export interface Database {
   kysely_migration: KyselyMigrationTable;
   kysely_migration_lock: KyselyMigrationLockTable;
@@ -242,6 +264,8 @@ export interface Database {
   ws_event_counter: WsEventCounterTable;
   agent_steps: AgentStepTable;
   agent_tool_executions: AgentToolExecutionsTable;
+  agent_media_references: AgentMediaReferencesTable;
+  media_cleanup_jobs: MediaCleanupJobsTable;
 }
 
 /** Allocate a PostgreSQL BIGINT event sequence without relying on JS number precision. */
@@ -261,7 +285,7 @@ export async function nextWsEventSequence(trx: Transaction<Database>): Promise<s
 
 export type User = Selectable<UsersTable>;
 export type AccountRow = Selectable<AccountsTable>;
-export const CURRENT_SCHEMA_VERSION = '002_recovery_contracts';
+export const CURRENT_SCHEMA_VERSION = '003_media_storage';
 
 let database: Kysely<Database> | undefined;
 

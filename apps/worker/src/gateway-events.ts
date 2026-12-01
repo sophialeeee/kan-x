@@ -10,7 +10,7 @@ const consumerName = 'gateway-sse-consumer';
 const eventReorderWindowMs = 1_250;
 
 type GatewayEvent = {
-  eventId: number;
+  eventId: string;
   type: string;
   [key: string]: unknown;
 };
@@ -89,10 +89,10 @@ function parseSseMessage(block: string): SseMessage | null {
 }
 
 async function persistGatewayEvent(workerId: string, message: SseMessage): Promise<void> {
-  const eventId = Number(message.id);
-  if (!Number.isSafeInteger(eventId) || eventId < 1) {
+  if (!/^[1-9]\d*$/.test(message.id)) {
     throw new Error(`Gateway sent an invalid SSE event id: ${message.id}`);
   }
+  const eventId = message.id;
 
   let event: GatewayEvent | null = null;
   let processingError: string | null = null;
@@ -103,12 +103,17 @@ async function persistGatewayEvent(workerId: string, message: SseMessage): Promi
       parsed === null ||
       !('eventId' in parsed) ||
       !('type' in parsed) ||
-      parsed.eventId !== eventId ||
+      (parsed.eventId !== eventId &&
+        !(
+          typeof parsed.eventId === 'number' &&
+          Number.isSafeInteger(parsed.eventId) &&
+          String(parsed.eventId) === eventId
+        )) ||
       typeof parsed.type !== 'string'
     ) {
       throw new Error('Invalid gateway event envelope');
     }
-    event = parsed as GatewayEvent;
+    event = { ...parsed, eventId } as GatewayEvent;
   } catch {
     processingError = 'Invalid gateway event JSON or envelope';
   }
@@ -162,7 +167,7 @@ async function processReadyGatewayEvents(workerId: string): Promise<void> {
       select safe_event_id from gateway_checkpoints
       where consumer_name = ${consumerName} for update
     `.execute(trx);
-    const current = Number(checkpoint.rows[0]?.safe_event_id ?? 0);
+    const current = String(checkpoint.rows[0]?.safe_event_id ?? '0');
 
     // Wait out the gateway's documented reordering window, then process every
     // persisted event up to the stable watermark in eventId order. IDs may gap.
@@ -170,8 +175,8 @@ async function processReadyGatewayEvents(workerId: string): Promise<void> {
       select max(event_id) as watermark from gateway_events
       where received_at <= now() - (${eventReorderWindowMs} * interval '1 millisecond')
     `.execute(trx);
-    const watermark = Number(watermarkRow.rows[0]?.watermark ?? current);
-    if (!Number.isSafeInteger(watermark) || watermark <= current) {
+    const watermark = String(watermarkRow.rows[0]?.watermark ?? current);
+    if (BigInt(watermark) <= BigInt(current)) {
       return {
         current,
         watermark: current,
@@ -181,14 +186,15 @@ async function processReadyGatewayEvents(workerId: string): Promise<void> {
 
     const pending = await sql<{ event_id: string | number; payload: GatewayEvent }>`
       select event_id, payload from gateway_events
-      where processed_at is null and event_id > ${current} and event_id <= ${watermark}
+      where processed_at is null
+        and event_id > ${current}::bigint and event_id <= ${watermark}::bigint
       order by event_id asc limit 500
     `.execute(trx);
     return { current, watermark, pending: pending.rows };
   });
   let safeEventId = batch.current;
   for (const row of batch.pending) {
-    const eventId = Number(row.event_id);
+    const eventId = String(row.event_id);
     try {
       await db.transaction().execute(async (trx) => {
         const lease = await sql<{ owner_id: string; lease_until: Date }>`
@@ -202,12 +208,12 @@ async function processReadyGatewayEvents(workerId: string): Promise<void> {
           select safe_event_id from gateway_checkpoints
           where consumer_name = ${consumerName} for update
         `.execute(trx);
-        if (Number(checkpoint.rows[0]?.safe_event_id ?? 0) >= eventId) return;
+        if (BigInt(String(checkpoint.rows[0]?.safe_event_id ?? '0')) >= BigInt(eventId)) return;
 
         const wsEvent = await applyDomainEvent(trx, row.payload);
         await sql`
           update gateway_events set processed_at = now(), error_text = null
-          where event_id = ${eventId} and processed_at is null
+          where event_id = ${eventId}::bigint and processed_at is null
         `.execute(trx);
         if (wsEvent) await appendWsEvent(trx, wsEvent.type, wsEvent.payload);
         await sql`
@@ -223,12 +229,12 @@ async function processReadyGatewayEvents(workerId: string): Promise<void> {
       try {
         await db.transaction().execute(async (trx) => {
           const prior = await sql<{ error_text: string | null }>`
-            select error_text from gateway_events where event_id = ${eventId} for update
+            select error_text from gateway_events where event_id = ${eventId}::bigint for update
           `.execute(trx);
           if (prior.rows[0]?.error_text === message) return;
           await sql`
             update gateway_events set error_text = ${message}
-            where event_id = ${eventId} and processed_at is null
+            where event_id = ${eventId}::bigint and processed_at is null
           `.execute(trx);
           await appendWsEvent(trx, 'inconsistency', {
             kind: 'gateway_event_processing',
@@ -245,7 +251,7 @@ async function processReadyGatewayEvents(workerId: string): Promise<void> {
 
   // Advancing across gaps is safe because the watermark is based on the
   // protocol's bounded delivery reordering, not on contiguous event IDs.
-  if (batch.pending.length < 500 && batch.watermark > safeEventId) {
+  if (batch.pending.length < 500 && BigInt(batch.watermark) > BigInt(safeEventId)) {
     await db.transaction().execute(async (trx) => {
       const lease = await sql<{ owner_id: string; lease_until: Date }>`
         select owner_id, lease_until from worker_leases
@@ -256,11 +262,11 @@ async function processReadyGatewayEvents(workerId: string): Promise<void> {
         select safe_event_id from gateway_checkpoints
         where consumer_name = ${consumerName} for update
       `.execute(trx);
-      if (Number(checkpoint.rows[0]?.safe_event_id ?? 0) < batch.watermark) {
+      if (BigInt(String(checkpoint.rows[0]?.safe_event_id ?? '0')) < BigInt(batch.watermark)) {
         await sql`
           update gateway_checkpoints set safe_event_id = ${batch.watermark}, updated_at = now()
-        where consumer_name = ${consumerName}
-      `.execute(trx);
+          where consumer_name = ${consumerName}
+        `.execute(trx);
       }
     });
   }
@@ -274,6 +280,7 @@ function validateGatewayEvent(event: GatewayEvent): string | null {
       stringField(event, 'senderPlatformUserId');
       stringField(event, 'text');
       dateField(event, 'sentAt');
+      optionalStringField(event, 'mediaUrl');
     } else if (event.type === 'message_sent') {
       stringField(event, 'clientMsgId');
       stringField(event, 'msgId');
@@ -311,6 +318,7 @@ async function applyDomainEvent(
     const text = stringField(event, 'text');
     const sentAt = dateField(event, 'sentAt');
     const clientMsgId = optionalStringField(event, 'clientMsgId');
+    const mediaUrl = optionalStringField(event, 'mediaUrl');
     const group = await sql<{ id: string }>`
       select id from groups where gateway_group_id = ${groupId}
     `.execute(trx);
@@ -326,6 +334,10 @@ async function applyDomainEvent(
         update messages
         set gateway_msg_id = ${msgId}, sender_account_id = ${account.rows[0]?.id ?? null},
             sender_platform_user_id = ${senderPlatformUserId}, text = ${text}, sent_at = ${sentAt},
+            media_url = coalesce(messages.media_url, ${mediaUrl}::text),
+            media_download_status = case
+              when messages.media_url is null and ${mediaUrl}::text is not null then 'pending'
+              else messages.media_download_status end,
             delivery_status = case when delivery_status in ('failed', 'cancelled')
               then delivery_status else 'sent' end,
             updated_at = now()
@@ -338,10 +350,12 @@ async function applyDomainEvent(
       const inserted = await sql<{ id: string; inserted: boolean }>`
         insert into messages(
           group_id, gateway_msg_id, client_msg_id, sender_account_id,
-          sender_platform_user_id, text, sent_at, received_at, is_own, delivery_status
+          sender_platform_user_id, text, sent_at, received_at, is_own, delivery_status,
+          media_url, media_download_status
         ) values (
           ${group.rows[0].id}, ${msgId}, ${clientMsgId}, ${account.rows[0]?.id ?? null},
-          ${senderPlatformUserId}, ${text}, ${sentAt}, now(), ${isOwn}, 'sent'
+          ${senderPlatformUserId}, ${text}, ${sentAt}, now(), ${isOwn}, 'sent',
+          ${mediaUrl}, ${mediaUrl ? 'pending' : 'none'}
         )
         on conflict (group_id, gateway_msg_id) where gateway_msg_id is not null
         do update set
@@ -350,6 +364,10 @@ async function applyDomainEvent(
           sender_platform_user_id = excluded.sender_platform_user_id,
           text = excluded.text,
           sent_at = excluded.sent_at,
+          media_url = coalesce(messages.media_url, excluded.media_url),
+          media_download_status = case
+            when messages.media_url is null and excluded.media_url is not null then 'pending'
+            else messages.media_download_status end,
           is_own = messages.is_own or excluded.is_own,
           delivery_status = case when messages.delivery_status in ('failed', 'cancelled')
             then messages.delivery_status else 'sent' end,
@@ -636,10 +654,12 @@ export async function createAgentRun(
     sender_platform_user_id: string | null;
     text: string;
     sent_at: Date;
+    local_file_path: string | null;
   }>`
-    select id, gateway_msg_id, sender_platform_user_id, text, sent_at
+    select id, gateway_msg_id, sender_platform_user_id, text, sent_at, local_file_path
     from messages where id = any(${messageIds})
     order by sent_at asc, id asc
+    for update
   `.execute(trx);
   const [group, ownAccounts] = await Promise.all([
     sql<{ gateway_group_id: string | null; auto_kick_enabled: boolean }>`
@@ -657,6 +677,17 @@ export async function createAgentRun(
   `.execute(trx);
   const id = inserted.rows[0]?.id;
   if (!id) throw new Error('Agent run could not be created');
+  const mediaMessageIds = ordered.rows
+    .filter((message) => message.local_file_path !== null)
+    .map((message) => message.id);
+  if (mediaMessageIds.length > 0) {
+    await sql`
+      insert into agent_media_references(agent_run_id, message_id)
+      select ${id}::uuid, message_id
+      from unnest(${mediaMessageIds}::uuid[]) as message_id
+      on conflict do nothing
+    `.execute(trx);
+  }
   const context = {
     groupId: group.rows[0]?.gateway_group_id ?? groupId,
     triggerMessages: ordered.rows.map((message) => ({

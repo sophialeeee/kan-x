@@ -1,4 +1,7 @@
 import type { FastifyInstance } from 'fastify';
+import { readFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { getDatabase } from '@platform/database';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -15,8 +18,23 @@ const CursorSchema = z.object({
   asOfSeq: z.string().regex(/^\d{1,19}$/),
 });
 
+const supportedMediaMimeTypes = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'audio/mpeg',
+  'audio/ogg',
+  'video/mp4',
+  'application/pdf',
+]);
+
 export function registerMessages(app: FastifyInstance): void {
   const db = getDatabase();
+  const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../');
+  const mediaDirectory = process.env.MEDIA_DIR
+    ? resolve(projectRoot, process.env.MEDIA_DIR)
+    : join(projectRoot, 'media');
 
   app.post<{ Params: { id: string } }>(
     '/api/groups/:id/send',
@@ -140,7 +158,7 @@ export function registerMessages(app: FastifyInstance): void {
       const page = rows.slice(0, query.limit);
       const last = page.at(-1);
       return {
-        items: page.map(({ snapshot, sent_at }) => ({
+        items: page.map(({ snapshot, sent_at, local_message_id }) => ({
           msgId: stringValue(snapshot.gateway_msg_id),
           clientMsgId: stringValue(snapshot.client_msg_id),
           senderPlatformUserId: stringValue(snapshot.sender_platform_user_id),
@@ -149,12 +167,62 @@ export function registerMessages(app: FastifyInstance): void {
           sentAt: sent_at.toISOString(),
           deliveryStatus: String(snapshot.delivery_status ?? 'sent'),
           failCode: stringValue(snapshot.error_code),
+          mediaDownloadStatus: String(snapshot.media_download_status ?? 'none'),
+          mediaUrl:
+            typeof snapshot.local_file_path === 'string'
+              ? `/api/groups/${groupId}/messages/${local_message_id}/media`
+              : null,
         })),
         nextCursor:
           hasMore && last ? encodeCursor(last.local_message_id, last.sent_at, asOfSeq) : null,
       };
     },
   );
+
+  app.get<{ Params: { id: string; messageId: string } }>(
+    '/api/groups/:id/messages/:messageId/media',
+    { preHandler: app.authenticate },
+    async (request, reply) => {
+      const groupId = z.string().uuid().parse(request.params.id);
+      const messageId = z.string().uuid().parse(request.params.messageId);
+      const media = await sql<{ local_file_path: string | null; media_mime_type: string | null }>`
+        select local_file_path, media_mime_type
+        from messages
+        where id = ${messageId} and group_id = ${groupId}
+      `.execute(db);
+      const row = media.rows[0];
+      if (!row?.local_file_path) throw new AppError('NOT_FOUND', 'Media was not found.', 404);
+      const filename = safeMediaFilename(row.local_file_path);
+      if (!filename) throw new AppError('NOT_FOUND', 'Media was not found.', 404);
+      try {
+        const bytes = await readFile(join(mediaDirectory, filename));
+        return reply
+          .type(safeMediaMimeType(row.media_mime_type))
+          .header(
+            'content-disposition',
+            `attachment; filename="group-message-media${filename.slice(filename.lastIndexOf('.'))}"`,
+          )
+          .header('cache-control', 'private, max-age=3600')
+          .header('x-content-type-options', 'nosniff')
+          .send(bytes);
+      } catch {
+        throw new AppError('NOT_FOUND', 'Media was not found.', 404);
+      }
+    },
+  );
+}
+
+function safeMediaFilename(relativePath: string): string | null {
+  if (!relativePath.startsWith('media/')) return null;
+  const filename = relativePath.slice('media/'.length);
+  if (!/^[0-9a-f-]{36}\.(?:jpg|png|gif|webp|mp3|ogg|mp4|pdf|bin)$/.test(filename)) {
+    return null;
+  }
+  return filename;
+}
+
+function safeMediaMimeType(value: string | null): string {
+  return value && supportedMediaMimeTypes.has(value) ? value : 'application/octet-stream';
 }
 
 function encodeCursor(id: string, sentAt: Date, asOfSeq: string): string {

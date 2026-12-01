@@ -682,6 +682,15 @@ button {
 .status-session_expired i {
   background: #d66b67;
 }
+.status-blocked,
+.status-failed {
+  color: #a14a48;
+  background: #fff0ef;
+}
+.status-blocked i,
+.status-failed i {
+  background: #d66b67;
+}
 .mono-cell {
   overflow: hidden;
   color: #6f7c91;
@@ -1174,6 +1183,13 @@ button {
 }
 .agent-run-item .status-pill {
   justify-self: start;
+}
+.group-agent-runs {
+  margin-top: 16px;
+}
+.agent-run-blocked {
+  border-color: #e5a29e;
+  background: #fff7f6;
 }
 .agent-metrics {
   display: grid;

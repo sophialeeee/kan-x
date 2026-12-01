@@ -1,6 +1,6 @@
 # Orbit · 多账号群组消息平台
 
-本仓库按题面 A、B 组实现多账号群组消息平台，包含 REST API、持久 worker、React 控制台，以及可持久化状态的 Gateway / Agent 模拟服务。
+本仓库实现题面 A、B 组和 C1、C3：多账号群组消息平台、媒体本地存储，以及 Playwright 浏览器验收。真实 Claude/Gemini 服务（C2）需明确配置并授权群聊内容外发后接入；当前默认仍为本地 Mock Agent。
 
 ## 本地启动
 
@@ -47,9 +47,17 @@ pnpm db:seed
 - Gateway SSE 事件消费与检查点恢复；WebSocket 事件序号、断线补发和前端实时刷新。
 - Agent 工具调用、审计与持久运行记录；控制台可查看步骤、工具输入输出和协议响应。
 - 消息序列定义、变量预检、单群互斥运行、逐步排期和 worker 重启恢复。
-- 本地 Mock Gateway / Mock Agent，以及账号、群组、序列和 Agent 运行控制台页面。
+- 消息媒体经 Gateway 校验后下载到本地 `media/`，默认保留 30 天；运行中的 Agent 所引用文件不会被清理。
+- 本地 Mock Gateway / Mock Agent，以及账号、群组、序列和 Agent 运行控制台页面；群详情展示最近 Agent 运行，受阻状态醒目提示。
+- Playwright 覆盖登录、连接账号、建群、打开群聊、入站触发和 Agent 工具步骤查看。
+
+媒体保留期通过 `MEDIA_RETENTION_DAYS` 配置，默认 30 天。`.env.example` 展示本地开发默认值；下载目录可通过 `MEDIA_DIR` 调整。
 
 本地端到端启动仍依赖 Docker daemon 可用。遇到启动错误时，可先运行 `docker info` 检查 Docker 服务，再执行 `pnpm dev`。
+
+## 浏览器验收
+
+运行 `pnpm test:e2e` 会在需要时启动本地全栈、安装 Chromium（首次需联网），然后执行登录到 Agent 步骤查看的端到端用例。测试会在本地演示数据库创建服务账号群组和 Agent 运行记录；需要清空时运行 `docker compose down -v` 后再执行 `pnpm dev`。
 
 ## 本地验收场景
 

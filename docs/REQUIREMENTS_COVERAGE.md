@@ -14,11 +14,14 @@
 | A3 建群任务                | 已实现   | 建群、邀请、成员加入确认、首位成员晋升成功路径已跑通；API 返回的 job 最终为 `finished`。                                                                                                                                     | 邀请未就绪/过期、成员永不加入和重启恢复场景未注入验收。                                        |
 | A4 时间线与实时事件        | 已实现   | `asOfSeq` 快照游标；新消息不会改变旧页快照。WS 事件序号现在以 PostgreSQL 原子 BIGINT 递增并作为字符串传输。                                                                                                                  | WS 断线后浏览器端回放尚未做完整交互验收。                                                      |
 | A5 Agent 协议              | 已实现   | 入站消息到 `get_recent_messages → send_message → finish` 闭环成功；相同 `msgId` 两次投递只产生一行消息、一个 run、一条回复；相同 key 重试只产生一条 Gateway 消息和一次审计；坏 JSON、未知工具、`end_turn` 与审计结果可注入。 | Mock Agent 尚无重复工具 ID、慢响应和恶意工具循环的控制场景；进程重启恢复未做全量故障注入验收。 |
-| A6 控制台                  | 已实现   | Vite 控制台可打开；包含账号、群组/消息、序列和 Agent 运行页面。Viewer 写操作由 API 拒绝。                                                                                                                                    | 未做 Playwright 端到端和多浏览器视觉回归。                                                     |
+| A6 控制台                  | 已实现   | Vite 控制台包含账号、群组/消息、序列和 Agent 运行页面；Viewer 写操作由 API 拒绝。Playwright 已跑通登录、账号连接、建群、入站消息和 Agent 步骤查看。                                                                          | 未做多浏览器视觉回归。                                                                         |
 | B1 定时序列                | 已实现   | 并发启动得到恰好一个 `201` 与一个 `409`；第 3 步缺变量返回 `422`、顶层 `stepIndex/key`，且未创建 run。                                                                                                                       | 实际按多步骤延迟发送、限流顺延与 worker 重启后的时间排程尚未完整验收。                         |
 | B2 退群与邀请              | 已实现   | 新建 2 人群成功；`leave-all` 后 job `finished`、群状态 `left`、本地成员为空。                                                                                                                                                | 部分成员退群失败时继续处理其余账号的路径未验收。                                               |
 | B3 Refresh 轮换            | 已实现   | refresh 成功轮换；重放旧 cookie 后返回 `401`，旧 access token 和刚轮换的 access token 都立即失效。                                                                                                                           | 并发 refresh 请求竞争未单独压测。                                                              |
-| B4 WebSocket 与 Agent 明细 | 已实现   | API 持久保存 turn 和 tool step，详情接口返回步骤、审计结论、原始响应和结果摘要；WS 从持久 `seq` 回放。                                                                                                                       | 浏览器断网后 3 秒内补齐事件的完整 UI 验收未做。                                                |
+| B4 WebSocket 与 Agent 明细 | 已实现   | API 持久保存 turn 和 tool step，详情接口返回步骤、审计结论、原始响应和结果摘要；WS 从持久 `seq` 回放。Playwright 已验证 Agent 步骤页面可见。                                                                                 | 浏览器断网后 3 秒内补齐事件的完整 UI 验收未做。                                                |
+| C1 媒体文件                | 已实现   | 入站媒体经过 Gateway 来源/路径校验和 20 MiB 限制后落到本地；需登录才能下载；默认 30 天清理，running Agent 的触发消息和历史工具引用受保护。E2E 下载和数据库保留探针通过。                                                     | 未单独注入下载超时、超限、错误 MIME 和清理重试故障。                                           |
+| C2 真实 LLM                | 等待授权 | 当前默认本地 Mock Agent；方案保留 `AGENT_URL` 适配方式。                                                                                                                                                                     | 需先明确同意将群触发消息、上下文和媒体内容发送到所选第三方 API。                               |
+| C3 Playwright E2E          | 已实现   | `pnpm test:e2e` 已通过登录、连接账号、建群、打开群聊、入站触发、媒体下载和 Agent 工具步骤查看。                                                                                                                              | 当前只有主流程用例，尚无跨浏览器回归。                                                         |
 
 ## 原题验收场景
 
@@ -36,15 +39,15 @@
 ## 明确未做项
 
 - **未覆盖的 Mock 故障**：目前没有 Gateway 事件断流/乱序、终态账号事件、邀请未就绪/过期、成员永不加入、kick/leave 失败、网关 503 的注入控制；Agent 的重复工具 ID、慢响应和恶意循环也未提供控制场景。这些路径还需补入口并验收。
-- **C1 媒体消息**：未实现媒体下载、保留期清理和运行中 Agent 文件保护。
-- **C2 真实 LLM**：未接 Claude/Gemini；默认使用本地确定性 Mock Agent。
-- **C3 Playwright E2E**：未建立浏览器自动化测试套件。
+- **未完成的验收覆盖**：Gateway 断流/乱序、终态账号错误、建群邀请失效、成员不加入、kick/leave 失败、网关 503、Agent 重复工具 ID/慢响应/恶意循环及进程重启等故障路径还未全部提供注入入口并验收；B4 浏览器断线补发未做完整交互验收。
+- **C2 真实 LLM**：未接 Claude/Gemini。真实适配器会把群消息上下文发送给第三方；在获得明确数据外发授权前保留本地 Mock Agent。
 - 项目目录为 `/Users/lixingyi/kan-x`。原始题目和技术方案各只有一份，均存于 `docs/`；没有 `outputs/` 方案副本。该目录原先没有 `.git`，现已初始化本地 Git 仓库；没有旧提交历史或远程仓库可保留/上传。
 
 ## 本次实际验证
 
-- 全部 TypeScript 项目引用构建通过；改动文件 ESLint 检查通过。
+- `pnpm install --frozen-lockfile --ignore-scripts`、全部 TypeScript 项目引用构建、ESLint、Prettier 和 `git diff --check` 通过。
 - API / Web / Gateway / Agent / Worker 本地服务均已运行，健康检查正常。
 - 入站消息经 SSE → 消息去重 → Agent 工具调用 → 审计 → 发送队列 → 网关确认，约 3.4 秒完成；只产生一条回复。
 - 已完成 S4/S5/S6 可控故障注入验收，以及 S7/S8 并发与预检验收。
+- Playwright 主流程端到端测试通过；媒体下载成功，临时数据库探针验证 running Agent 引用可阻止过期清理、run 结束后路径和文件会被清除，并已还原探针使用的演示数据。
 - 修复并复核：BIGINT 序号由字符串拼接造成事件处理停滞；相同 `msgId` 的重投可能重复触发 Agent；预检错误字段层级不符合题面。

@@ -20,6 +20,17 @@ app.get('/health', async () => {
   return { ok: true, service: 'mock-gateway' };
 });
 
+app.get<{ Params: { id: string } }>('/media/:id', async (request, reply) => {
+  if (request.params.id !== 'demo') {
+    return reply.code(404).send({ error: { code: 'MEDIA_NOT_FOUND' } });
+  }
+  const pixel = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pZ8AAAAASUVORK5CYII=',
+    'base64',
+  );
+  return reply.type('image/png').header('cache-control', 'public, max-age=60').send(pixel);
+});
+
 app.put<{ Params: { accountId: string } }>(
   '/__dev/scenarios/accounts/:accountId',
   async (request, reply) => {
@@ -48,13 +59,19 @@ app.put<{ Params: { groupId: string } }>('/__dev/scenarios/groups/:groupId', asy
 
 app.post<{
   Params: { groupId: string };
-  Body: { senderPlatformUserId: string; text: string; duplicateCount?: number };
+  Body: {
+    senderPlatformUserId: string;
+    text: string;
+    duplicateCount?: number;
+    mediaUrl?: string;
+  };
 }>('/__dev/groups/:groupId/inbound', async (request, reply) => {
   const body = z
     .object({
       senderPlatformUserId: z.string().min(1),
       text: z.string().min(1).max(10_000),
       duplicateCount: z.number().int().min(1).max(3).default(1),
+      mediaUrl: z.string().url().optional(),
     })
     .parse(request.body);
   const group = await sql<{ group_id: string }>`
@@ -70,6 +87,7 @@ app.post<{
     senderPlatformUserId: body.senderPlatformUserId,
     text: body.text,
     sentAt,
+    ...(body.mediaUrl ? { mediaUrl: body.mediaUrl } : {}),
   };
   const eventIds: string[] = [];
   for (let index = 0; index < body.duplicateCount; index += 1) {
@@ -467,18 +485,17 @@ app.post<{ Params: { accountId: string } }>(
 
 app.get<{ Querystring: { since?: string } }>('/events', async (request, reply) => {
   const rawSince = request.query.since ?? '0';
-  const since = Number.parseInt(rawSince, 10);
-  if (!Number.isSafeInteger(since) || since < 0) {
+  if (!/^(0|[1-9]\d*)$/.test(rawSince)) {
     return reply.code(400).send({ error: 'since must be a non-negative event id' });
   }
 
+  let cursor = rawSince;
   reply.hijack();
   reply.raw.writeHead(200, {
     'content-type': 'text/event-stream',
     'cache-control': 'no-cache, no-transform',
     connection: 'keep-alive',
   });
-  let cursor = since;
   let closed = false;
   request.raw.on('close', () => {
     closed = true;
@@ -492,13 +509,13 @@ app.get<{ Querystring: { since?: string } }>('/events', async (request, reply) =
     }>`
       select event_id, event_type, payload
       from mock_gateway.events
-      where event_id > ${cursor}
+      where event_id > ${cursor}::bigint
       order by event_id asc
       limit 100
     `.execute(db);
 
     for (const event of events.rows) {
-      cursor = Number(event.event_id);
+      cursor = event.event_id;
       const payload = JSON.stringify({ ...event.payload, eventId: cursor, type: event.event_type });
       reply.raw.write(`id: ${cursor}\nevent: ${event.event_type}\ndata: ${payload}\n\n`);
     }

@@ -3,6 +3,7 @@ import { Migrator } from 'kysely';
 import { closeDatabase, getDatabase } from './index.js';
 import { initialMigration } from './migrations/001_initial.js';
 import { recoveryContractsMigration } from './migrations/002_recovery_contracts.js';
+import { mediaStorageMigration } from './migrations/003_media_storage.js';
 
 const db = getDatabase();
 
@@ -13,6 +14,7 @@ async function migrate(): Promise<void> {
       getMigrations: async () => ({
         '001_initial': initialMigration,
         '002_recovery_contracts': recoveryContractsMigration,
+        '003_media_storage': mediaStorageMigration,
       }),
     },
   });
