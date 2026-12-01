@@ -2,7 +2,7 @@
 
 > 状态：已评审通过，作为当前实现基线。实现过程中如发现题面协议冲突或重要边界缺失，会同步修订本文。
 >
-> 用户已要求覆盖全题。本方案当前覆盖 A、B、C1、C3；C2 真实 LLM 需要明确批准将触发消息、群聊上下文和媒体内容发送到 Anthropic/Gemini 后才接入。外部协议缺少幂等能力的操作无法承诺“任意崩溃点都自动 exactly-once 恢复”；这些边界与范围取舍列在第 11、12 节。
+> 用户已要求覆盖全题。本方案覆盖 A、B、C1、C2、C3；C2 提供可选 Claude 适配器，只有显式设置数据外发开关并配置 API Key 才会调用 Anthropic。外部协议缺少幂等能力的操作无法承诺“任意崩溃点都自动 exactly-once 恢复”；这些边界与范围取舍列在第 11、12 节。
 >
 > 当前代码覆盖和已跑验收场景见 [REQUIREMENTS_COVERAGE.md](REQUIREMENTS_COVERAGE.md)。本地 Mock 已提供入站重复、限流、504 延迟落地、Agent 协议响应与审计 verdict 控制；其他尚未提供的故障注入场景在覆盖清单中明确列出。
 
@@ -18,7 +18,7 @@
 - React 控制台页面 1–5。
 - 本地消息网关与 Agent 模拟服务，具备持久事件、正常闭环和主要故障注入；未实现的 Mock 故障场景列于覆盖清单。
 
-当前实现按用户要求覆盖完整题面：A、B 和 C1/C3 均纳入交付；C2 只待外部数据流授权，不能用本地 Mock 冒充真实 LLM 接入。
+当前实现覆盖 A、B 和 C1/C2/C3。C2 的 Claude 服务与 Mock Agent 协议一致；本地 Mock 仍为默认实现，外发必须在运行环境中明确开启。
 
 ## 2. 技术决策
 
@@ -55,7 +55,8 @@ Durable Worker
   └─ 媒体下载与保留期清理（受限目录、持久重试、运行中 Agent 引用保护）
           │
 PostgreSQL ── Mock Gateway（HTTP + SSE，独立持久化 schema）
-          └── Mock Agent（tool-use HTTP 协议，独立持久化 schema）
+          ├── Mock Agent（默认 tool-use 服务，独立持久化 schema）
+          └── Claude Agent（可选 Messages API 适配器，通过 `AGENT_URL` 切换）
 ```
 
 PostgreSQL 是业务状态的事实来源。HTTP 请求只负责校验权限、写入命令记录或创建任务，再返回题目规定的 `202` / `201`。worker 负责与外部服务交互并持久化每一步结果。所有外部副作用均先有本地意图记录，之后才允许发请求。
@@ -70,7 +71,8 @@ PostgreSQL 是业务状态的事实来源。HTTP 请求只负责校验权限、�
 │   └── web/                    # React + Vite 控制台
 ├── services/
 │   ├── mock-gateway/           # 题目 2.1：HTTP API、SSE、媒体接口、故障注入
-│   └── mock-agent/             # 题目 2.2：tool-use 协议、审计与故障注入
+│   ├── mock-agent/             # 题目 2.2：tool-use 协议、审计与故障注入
+│   └── claude-agent/           # C2：Claude Messages API 协议适配
 ├── packages/
 │   └── contracts/              # 共享 API 类型、Zod schemas、事件类型
 ├── db/
@@ -298,7 +300,7 @@ API、worker 和两个模拟服务各自有清晰的启动入口，但共享同�
 
 ## 9. 启动、配置和可观测性
 
-环境变量：`PORT`、`DATABASE_URL`、`GATEWAY_URL`、`AGENT_URL`；增加 `ACCESS_TOKEN_TTL`、`AGENT_TURN_TIMEOUT_MS`、`AGENT_ACTIVE_BUDGET_MS` 和外部请求 deadline 等可调项时提供默认值。`.env.example` 只包含本地开发默认配置，不存真实密钥。模拟服务使用隔离的 schema/连接配置，持久化其协议要求的事件历史和 run session。
+环境变量：`PORT`、`DATABASE_URL`、`GATEWAY_URL`、`AGENT_URL`；真实 Claude 服务另用 `ANTHROPIC_API_KEY`、`ANTHROPIC_API_VERSION`、`ANTHROPIC_MODEL`、`ANTHROPIC_AUDIT_MODEL` 和 `ANTHROPIC_DATA_EXPORT_CONSENT`。`.env.example` 只包含本地开发默认配置，不存真实密钥，数据外发默认为关闭。
 
 本地体验目标：克隆后复制环境文件、执行依赖安装、启动 Docker Compose、运行迁移/seed、启动 API/Web/模拟器，再用 README 中给出的地址和账号登录。健康端点显示当前 schema version；依赖不可用时明确返回降级状态。
 
@@ -329,7 +331,7 @@ API、worker 和两个模拟服务各自有清晰的启动入口，但共享同�
 4. **完整范围与 48 小时**：A5、网关恢复、B1 都很重；全量可靠实现明显超过轻量 CRUD 笔试的 48 小时。若 48 小时是本项目硬期限，需要缩减交付范围。
 5. **eventId 安全游标**：题面说明单调递增和乱序窗口，但没有说 ID 连续。consumer 使用持久缓冲和乱序等待期；需由模拟器验证 since 重放行为。
 6. **时间线一致快照**：为满足动态 sentAt 更新时仍不漏页，方案新增 `message_versions`。这是简单 keyset pagination 之外的额外实现量，但可把一致性规则定义清楚。
-7. **真实平台与 LLM 数据流**：Gateway / Agent 默认运行本地 Mock。媒体落盘和清理已纳入 C1。C2 的真实 Claude/Gemini 适配器会把用户消息与上下文发送到第三方 API；在获得明确的数据外发批准前不启用或实现该连接。
+7. **真实平台与 LLM 数据流**：Gateway / Agent 默认运行本地 Mock。媒体落盘和清理已纳入 C1。C2 Claude 适配器只有在配置密钥且显式开启外发开关后才会传输触发上下文、工具返回的消息文本和待审计内容；不会上传媒体字节。真实 API 在线调用未纳入自动验收。
 
 ## 12. 已确认的实现决策
 

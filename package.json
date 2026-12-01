@@ -13,6 +13,7 @@
     "dev:worker": "pnpm --filter @platform/contracts build && pnpm --filter @platform/database build && pnpm --filter @platform/worker dev",
     "dev:gateway": "pnpm --filter @platform/mock-gateway dev",
     "dev:agent": "pnpm --filter @platform/mock-agent dev",
+    "dev:claude-agent": "pnpm --filter @platform/claude-agent dev",
     "dev:web": "pnpm --filter @platform/web dev",
     "db:migrate": "pnpm --filter @platform/database migrate",
     "db:seed": "pnpm --filter @platform/database seed",

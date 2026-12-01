@@ -10,10 +10,26 @@ const app = Fastify({ logger: true });
 const MockScenarioSchema = z
   .object({
     turnSequence: z
-      .array(z.enum(['normal', 'bad_json', 'unknown_tool', 'end_turn', 'retry_same_send']))
+      .array(
+        z.enum([
+          'normal',
+          'bad_json',
+          'unknown_tool',
+          'end_turn',
+          'retry_same_send',
+          'duplicate_tool_use_id',
+          'repeat_recent_messages',
+          'slow_response',
+        ]),
+      )
       .max(12)
       .default([]),
     auditVerdict: z.enum(['env', 'pass', 'fail', 'unknown']).default('env'),
+    turnDelayMs: z.number().int().min(1).max(30_000).default(15_000),
+    auditFailure: z
+      .enum(['none', 'http_500', 'bad_json', 'missing_verdict', 'slow_response'])
+      .default('none'),
+    auditDelayMs: z.number().int().min(1).max(15_000).default(6_000),
   })
   .strict();
 type MockScenario = z.infer<typeof MockScenarioSchema>;
@@ -73,6 +89,7 @@ app.post<{
   const callIndex = runTurnIndexes.get(runId) ?? 0;
   runTurnIndexes.set(runId, callIndex + 1);
   const mode = mockScenario.turnSequence[callIndex] ?? 'normal';
+  if (mode === 'slow_response') await delay(mockScenario.turnDelayMs);
   if (mode === 'bad_json') {
     return reply.type('application/json').send('{ invalid mock response');
   }
@@ -110,6 +127,35 @@ app.post<{
         ],
       };
     }
+  }
+  if (mode === 'duplicate_tool_use_id') {
+    const priorId = latestToolUseId(messages);
+    if (priorId) {
+      return {
+        stop_reason: 'tool_use',
+        content: [
+          {
+            type: 'tool_use',
+            id: priorId,
+            name: 'get_recent_messages',
+            input: { limit: 10 },
+          },
+        ],
+      };
+    }
+  }
+  if (mode === 'repeat_recent_messages') {
+    return {
+      stop_reason: 'tool_use',
+      content: [
+        {
+          type: 'tool_use',
+          id: `${runId}:repeat:${callIndex}`,
+          name: 'get_recent_messages',
+          input: { limit: 10 },
+        },
+      ],
+    };
   }
 
   const turnIndex = countToolUses(messages);
@@ -164,6 +210,15 @@ app.post<{
     return reply.code(400).send({ error: { code: 'INVALID_AUDIT_REQUEST' } });
   }
 
+  if (mockScenario.auditFailure === 'http_500') {
+    return reply.code(500).send({ error: { code: 'AUDIT_INJECTED_FAILURE' } });
+  }
+  if (mockScenario.auditFailure === 'bad_json') {
+    return reply.type('application/json').send('{ invalid audit response');
+  }
+  if (mockScenario.auditFailure === 'missing_verdict') return { reason: 'verdict omitted' };
+  if (mockScenario.auditFailure === 'slow_response') await delay(mockScenario.auditDelayMs);
+
   const runId = groupId;
   const toolUseId = createHash('sha256').update(`${groupId}:${text}`).digest('hex');
   const toolName = text.startsWith('{"action":"kick"') ? 'kick_user' : 'send_message';
@@ -201,6 +256,22 @@ function countToolUses(messages: unknown[]): number {
     count += message.content.filter((block) => isObject(block) && block.type === 'tool_use').length;
   }
   return count;
+}
+
+function latestToolUseId(messages: unknown[]): string | null {
+  for (const message of [...messages].reverse()) {
+    if (!isObject(message) || message.role !== 'assistant' || !Array.isArray(message.content))
+      continue;
+    const tool = [...message.content]
+      .reverse()
+      .find((block) => isObject(block) && block.type === 'tool_use');
+    if (isObject(tool) && typeof tool.id === 'string') return tool.id;
+  }
+  return null;
+}
+
+function delay(durationMs: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, durationMs));
 }
 
 function previousSendToolInput(messages: unknown[]): Record<string, unknown> | null {

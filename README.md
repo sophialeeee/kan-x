@@ -1,6 +1,6 @@
 # Orbit · 多账号群组消息平台
 
-本仓库实现题面 A、B 组和 C1、C3：多账号群组消息平台、媒体本地存储，以及 Playwright 浏览器验收。真实 Claude/Gemini 服务（C2）需明确配置并授权群聊内容外发后接入；当前默认仍为本地 Mock Agent。
+本仓库实现题面 A、B 组和 C1、C2、C3：多账号群组消息平台、媒体本地存储、可切换的 Claude Agent，以及 Playwright 浏览器验收。默认仍运行本地 Mock Agent；真实 Claude 接入需要配置 API Key 并显式开启群聊内容外发。
 
 ## 本地启动
 
@@ -14,13 +14,14 @@ pnpm dev
 
 `pnpm dev` 会启动 PostgreSQL、运行迁移与演示数据 seed，然后并行启动所有服务。
 
-| 服务         | 地址                  |
-| ------------ | --------------------- |
-| 控制台       | http://localhost:5173 |
-| API          | http://localhost:3000 |
-| Mock Gateway | http://localhost:4001 |
-| Mock Agent   | http://localhost:4002 |
-| PostgreSQL   | localhost:54329       |
+| 服务                 | 地址                  |
+| -------------------- | --------------------- |
+| 控制台               | http://localhost:5173 |
+| API                  | http://localhost:3000 |
+| Mock Gateway         | http://localhost:4001 |
+| Mock Agent           | http://localhost:4002 |
+| Claude Agent（可选） | http://localhost:4003 |
+| PostgreSQL           | localhost:54329       |
 
 默认演示账号遵循题面：`admin / admin`（管理员）和 `viewer / viewer`（只读）。登录后 access token 仅保存在浏览器内存；refresh token 使用 HttpOnly cookie。
 
@@ -49,11 +50,24 @@ pnpm db:seed
 - 消息序列定义、变量预检、单群互斥运行、逐步排期和 worker 重启恢复。
 - 消息媒体经 Gateway 校验后下载到本地 `media/`，默认保留 30 天；运行中的 Agent 所引用文件不会被清理。
 - 本地 Mock Gateway / Mock Agent，以及账号、群组、序列和 Agent 运行控制台页面；群详情展示最近 Agent 运行，受阻状态醒目提示。
+- 独立 Claude Agent 服务，实现与 Mock Agent 相同的 `/agent/turn` 和 `/agent/audit` 协议；仅配置 `ANTHROPIC_DATA_EXPORT_CONSENT=true` 后才会向 Anthropic 发送上下文。
 - Playwright 覆盖登录、连接账号、建群、打开群聊、入站触发和 Agent 工具步骤查看。
 
 媒体保留期通过 `MEDIA_RETENTION_DAYS` 配置，默认 30 天。`.env.example` 展示本地开发默认值；下载目录可通过 `MEDIA_DIR` 调整。
 
 本地端到端启动仍依赖 Docker daemon 可用。遇到启动错误时，可先运行 `docker info` 检查 Docker 服务，再执行 `pnpm dev`。
+
+## 使用真实 Claude Agent（可选）
+
+默认 `AGENT_URL=http://localhost:4002`，消息留在本地 Mock。要启用 Claude：
+
+1. 在本机 `.env` 中设置 `ANTHROPIC_API_KEY`，并将 `ANTHROPIC_DATA_EXPORT_CONSENT` 改为 `true`。
+2. 将 `AGENT_URL` 改成 `http://localhost:4003`。
+3. 启动 Claude Agent：`pnpm dev:claude-agent`；另一个终端运行 `pnpm dev` 启动平台。
+
+启用后，Agent 的触发上下文、工具返回的群消息文本和待审计内容会发送给 Anthropic；媒体文件字节不会发送。开关未启用时，服务会拒绝 `/agent/turn` 和 `/agent/audit` 请求。`.env.example` 不包含任何真实密钥，也不默认打开数据外发。
+
+适配基于 Anthropic [Messages API](https://platform.claude.com/docs/en/api/messages) 和[工具调用协议](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)。
 
 ## 浏览器验收
 
@@ -72,16 +86,23 @@ curl -X POST "http://localhost:4001/__dev/groups/${GATEWAY_GROUP_ID}/inbound" \
   -H 'content-type: application/json' \
   -d '{"senderPlatformUserId":"external_demo","text":"介绍一下你的功能","duplicateCount":2}'
 
-# 下一次发送先限流 2 秒；或返回 504，并在 1.5 秒后让消息落地
+# 下一次发送先限流 2 秒；或返回 504，并在 1.5 秒后让消息落地；deliveryDelayMs 可观察 accepted → sent
 curl -X PUT "http://localhost:4001/__dev/scenarios/accounts/${ACCOUNT_ID}" \
   -H 'content-type: application/json' -d '{"rateLimitOnceSeconds":2}'
 curl -X PUT "http://localhost:4001/__dev/scenarios/accounts/${ACCOUNT_ID}" \
   -H 'content-type: application/json' -d '{"timeoutAfterAcceptMs":1500}'
+curl -X PUT "http://localhost:4001/__dev/scenarios/accounts/${ACCOUNT_ID}" \
+  -H 'content-type: application/json' -d '{"deliveryDelayMs":1000}'
 
-# 按顺序注入坏 JSON、未知工具，再正常结束；也可设 auditVerdict 为 fail / unknown
+# 按顺序注入坏 JSON、未知工具，再正常结束；还支持 duplicate_tool_use_id、repeat_recent_messages、slow_response
 curl -X PUT http://localhost:4002/__dev/scenario \
   -H 'content-type: application/json' \
   -d '{"turnSequence":["bad_json","unknown_tool","end_turn"],"auditVerdict":"pass"}'
+
+# 让 audit 连续返回 500；也支持 bad_json、missing_verdict、slow_response
+curl -X PUT http://localhost:4002/__dev/scenario \
+  -H 'content-type: application/json' \
+  -d '{"turnSequence":[],"auditVerdict":"pass","auditFailure":"http_500"}'
 
 # 恢复 Agent Mock 默认行为；恢复账号 Mock 场景时将对象设为 {}
 curl -X PUT http://localhost:4002/__dev/scenario \
@@ -93,4 +114,43 @@ curl -X PUT http://localhost:4002/__dev/scenario \
 ```sh
 curl -X PUT "http://localhost:4001/__dev/scenarios/groups/${GATEWAY_GROUP_ID}" \
   -H 'content-type: application/json' -d '{"writeForbidden":true}'
+```
+
+其他可控 Gateway 场景：
+
+```sh
+# 事件流下一批倒序投递
+curl -X PUT http://localhost:4001/__dev/scenarios/event-stream \
+  -H 'content-type: application/json' \
+  -d '{"reorderNextBatch":true}'
+
+# 有事件时断开一次 SSE，consumer 可带 since 重连补拉
+curl -X PUT http://localhost:4001/__dev/scenarios/event-stream \
+  -H 'content-type: application/json' -d '{"disconnectOnce":true}'
+
+# 邀请 5 秒后才可用；或让 join 已受理但永远不完成
+curl -X PUT "http://localhost:4001/__dev/scenarios/groups/${GATEWAY_GROUP_ID}" \
+  -H 'content-type: application/json' \
+  -d '{"inviteReadyAfterMs":5000,"joinNeverCompletes":true}'
+
+# 置账号为终态并推送 account_status/member_left；kickFailureOnce 可设 timeout_before_remove / timeout_after_remove
+curl -X PUT "http://localhost:4001/__dev/scenarios/accounts/${ACCOUNT_ID}" \
+  -H 'content-type: application/json' -d '{"terminalStatus":"session_expired"}'
+
+# 后续 Gateway 业务请求临时返回 503，恢复设为 false
+curl -X PUT http://localhost:4001/__dev/scenarios/gateway \
+  -H 'content-type: application/json' -d '{"unavailable":true}'
+curl -X PUT http://localhost:4001/__dev/scenarios/gateway \
+  -H 'content-type: application/json' -d '{"unavailable":false}'
+
+# 发送请求先回 202，再推 message_failed；leaveFailureOnce 为 true 时 leave 返回一次 500
+curl -X PUT "http://localhost:4001/__dev/scenarios/groups/${GATEWAY_GROUP_ID}" \
+  -H 'content-type: application/json' \
+  -d '{"failNextSendEvent":"GROUP_WRITE_FORBIDDEN","leaveFailureOnce":true}'
+
+# 媒体下载可注入 slow / too_large / invalid_mime / not_found；恢复用 normal
+curl -X PUT http://localhost:4001/__dev/scenarios/media \
+  -H 'content-type: application/json' -d '{"mode":"slow","delayMs":15000}'
+curl -X PUT http://localhost:4001/__dev/scenarios/media \
+  -H 'content-type: application/json' -d '{"mode":"normal"}'
 ```
